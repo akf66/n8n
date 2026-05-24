@@ -50,6 +50,9 @@ const CONTAINER_CONFIGS: Array<{ name: string; config: N8NConfig }> = [
 // postgres/kafka/redis/observability.
 export const BENCHMARK_MAIN_RESOURCES = { memory: 4, cpu: 2 };
 export const BENCHMARK_WORKER_RESOURCES = { memory: 2, cpu: 1 };
+// Webhook procs are CPU-bound on JSON parse + Redis enqueue. 2 vCPU / 4 GB
+// matches main's profile; revisit if `n8n webhook` ends up needing more memory.
+export const BENCHMARK_WEBHOOK_RESOURCES = { memory: 4, cpu: 2 };
 
 export const OBSERVABILITY_SERVICES = ['victoriaLogs', 'victoriaMetrics', 'vector'] as const;
 
@@ -67,6 +70,7 @@ const BENCHMARK_CONFIG: N8NConfig = {
 	postgres: true,
 	resourceQuota: BENCHMARK_MAIN_RESOURCES,
 	workerResourceQuota: BENCHMARK_WORKER_RESOURCES,
+	webhookResourceQuota: BENCHMARK_WEBHOOK_RESOURCES,
 	// Distribute load across all mains. UI tests stick to the default `first`
 	// policy so debugging hits a single predictable backend.
 	lbPolicy: 'round_robin',
@@ -97,6 +101,13 @@ export interface BenchOptions {
 	/** Number of worker pods. Default: 0 (direct mode). */
 	workers?: number;
 	/**
+	 * Number of dedicated `n8n webhook` procs. Default: 0 (webhook ingestion
+	 * stays on main). When > 0, Caddy routes `/webhook/*` and `/form/*` to
+	 * these procs; test-mode paths and everything else continue to flow to
+	 * mains. Forces queue mode.
+	 */
+	webhooks?: number;
+	/**
 	 * Adds the `tracing` service (Jaeger + n8n-tracer) and turns on OTEL emission.
 	 * Adds ~5-10% per-request overhead — opt in only when measuring OTEL cost or
 	 * collecting flamegraph data, not for clean ceiling numbers.
@@ -120,6 +131,9 @@ export interface BenchOptions {
  *
  *   // Multi-main webhook
  *   test.use({ capability: benchConfig('webhook-main-scaling', { mains: 2, workers: 2 }) });
+ *
+ *   // Dedicated webhook proc + worker (Caddy path-routes /webhook/* to the proc)
+ *   test.use({ capability: benchConfig('webhook-dedicated-proc', { webhooks: 1, workers: 1 }) });
  */
 export function benchConfig(isolation: string, opts: BenchOptions = {}): N8NConfig {
 	const services = [...(BENCHMARK_CONFIG.services ?? [])];
@@ -144,6 +158,7 @@ export function benchConfig(isolation: string, opts: BenchOptions = {}): N8NConf
 		services,
 		...(opts.mains !== undefined && { mains: opts.mains }),
 		...(opts.workers !== undefined && { workers: opts.workers }),
+		...(opts.webhooks !== undefined && { webhooks: opts.webhooks }),
 		env,
 	};
 }

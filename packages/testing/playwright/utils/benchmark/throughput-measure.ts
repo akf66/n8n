@@ -61,22 +61,41 @@ export interface ThroughputResult {
 
 export const WORKFLOW_SUCCESS_QUERY = 'n8n_workflow_success_total';
 export const QUEUE_JOBS_COMPLETED_QUERY = 'n8n_scaling_mode_queue_jobs_completed';
+/**
+ * Bench completion metric, with built-in fallback across topologies.
+ *
+ * In **queue mode** (workers > 0 or webhooks > 0 or mains > 1), main emits
+ * `n8n_scaling_mode_queue_jobs_completed` via its BullMQ queue observer.
+ * Worker does *not* fire `workflow-post-execute` events — `hookFunctionsWorkflowEvents`
+ * is wired only into `getLifecycleHooksForScalingMain` / `getLifecycleHooksForRegularMain`,
+ * not `getLifecycleHooksForScalingWorker` — so `workflow_success_total` stays at 0 on
+ * the worker. With a dedicated `n8n webhook` proc in the path the webhook proc *would*
+ * fire the event-bus events, but `WebhookServer` doesn't init `PrometheusMetricsService`
+ * so it has no `/metrics` endpoint to scrape.
+ *
+ * In **direct mode** (single main, no workers) main itself executes workflows and
+ * fires `n8n.workflow.success` → `workflow_success_total` increments on main.
+ *
+ * The regex matches both metric families. Only one is populated in any given
+ * topology; the harness wraps this in `sum(last_over_time(...[5m]))` so the
+ * total is whichever was non-empty.
+ */
+// `n8n_scaling_mode_queue_jobs_{completed,failed}` (no _total suffix) and
+// `n8n_workflow_{success,failed}_total` (with _total suffix) — the regex
+// accounts for both naming conventions.
+export const WORKFLOW_COMPLETED_QUERY =
+	'{__name__=~"n8n_(scaling_mode_queue_jobs_(completed|failed)|workflow_(success|failed)_total)"}';
 
 /**
  * Returns the completion metric for the current Playwright project.
  *
- * `n8n_workflow_success_total` is emitted by both main and workers; in queue mode
- * each instance produces its own time series. The query wraps the metric in
- * `sum(last_over_time(...[5m]))` so VictoriaMetrics aggregates across instances
- * server-side, and the wide lookback tolerates transient scrape misses that
- * would otherwise drop a series and make the summed counter appear to regress.
- *
- * `n8n_scaling_mode_queue_jobs_completed` is the designed queue-mode metric but
- * it depends on ScalingService.scheduleQueueMetrics() emitting `job-counts-updated`
- * events at regular intervals — currently observed as 0 in CI.
+ * The query wraps the metric in `sum(last_over_time(...[5m]))` so
+ * VictoriaMetrics aggregates across instances server-side, and the wide
+ * lookback tolerates transient scrape misses that would otherwise drop a
+ * series and make the summed counter appear to regress.
  */
 export function resolveMetricQuery(_testInfo: TestInfo): string {
-	return WORKFLOW_SUCCESS_QUERY;
+	return WORKFLOW_COMPLETED_QUERY;
 }
 
 // --- Throughput measurement ---
@@ -120,7 +139,7 @@ export async function waitForThroughput(
 		nodeCount,
 		timeoutMs,
 		pollIntervalMs = 1000,
-		metricQuery = WORKFLOW_SUCCESS_QUERY,
+		metricQuery = WORKFLOW_COMPLETED_QUERY,
 		baselineValue = 0,
 		stallThresholdMs = 60_000,
 		publishEndAt,
@@ -196,12 +215,12 @@ export async function waitForThroughput(
 }
 
 /**
- * Reads the current value of the workflow success counter from VictoriaMetrics.
- * Returns 0 if the metric hasn't been scraped yet.
+ * Reads the current value of the workflow completion counter (success + failed)
+ * from VictoriaMetrics. Returns 0 if the metric hasn't been scraped yet.
  */
 export async function getBaselineCounter(
 	metrics: MetricsHelper,
-	metricQuery: string = WORKFLOW_SUCCESS_QUERY,
+	metricQuery: string = WORKFLOW_COMPLETED_QUERY,
 ): Promise<number> {
 	try {
 		const results = await metrics.query(`sum(last_over_time(${metricQuery}[5m]))`);
