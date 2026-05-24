@@ -71,9 +71,13 @@ const BENCHMARK_CONFIG: N8NConfig = {
 	resourceQuota: BENCHMARK_MAIN_RESOURCES,
 	workerResourceQuota: BENCHMARK_WORKER_RESOURCES,
 	webhookResourceQuota: BENCHMARK_WEBHOOK_RESOURCES,
-	// Distribute load across all mains. UI tests stick to the default `first`
-	// policy so debugging hits a single predictable backend.
-	lbPolicy: 'round_robin',
+	// `least_conn` routes each request to the upstream with the fewest active
+	// connections — self-correcting against keep-alive connection affinity that
+	// round_robin doesn't compensate for. Critical for 2+ webhook procs where
+	// autocannon's 200 long-lived connections otherwise skew load 50/100%.
+	// UI tests stick to the default `first` policy so debugging hits a single
+	// predictable backend.
+	lbPolicy: 'least_conn',
 	env: {
 		N8N_LOG_LEVEL: 'error',
 		N8N_DIAGNOSTICS_ENABLED: 'false',
